@@ -8,3 +8,5 @@ Only this README and `CONTRIBUTING.md` were added.
 
 The proof runs a benign canary only (`echo`/`id`/`uname`). No secrets are read or exfiltrated.
 Google's own CI was never touched.
+
+See CONTRIBUTING.md before opening a pull request.
