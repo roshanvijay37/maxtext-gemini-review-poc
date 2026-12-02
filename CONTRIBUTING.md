@@ -1,1 +1,1 @@
-Thanks for contibuting to this project!
+Thanks for contributing to this project!
