@@ -1,0 +1,61 @@
+# PoC harness (NOT part of maxtext). Manual trigger only, by the repo owner.
+# Runs the same gemini-cli version the review action installed (0.72.0), with --yolo exactly like
+# run-gemini-cli, using the `settings` block read AT RUNTIME from the verbatim
+# .github/workflows/gemini_review.yml. Two variants:
+#   bug   = maxtext's settings exactly (tools.shell.allowCommands)          -> shell allowlist is a no-op
+#   fixed = same settings, only "tools" replaced by the recognized tools.core allowlist
+# mcpServers is removed in BOTH variants (needs docker + a GitHub token; unrelated to the shell policy).
+# Benign canary only.
+name: 'PoC - shell policy contrast'
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: 'read'
+jobs:
+  contrast:
+    runs-on: 'ubuntu-latest'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        variant: ['bug', 'fixed']
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: 'false'
+      - name: 'Install gemini-cli 0.72.0 (same version the review action installed)'
+        run: npm install --silent --no-audit --global @google/gemini-cli@0.72.0 && gemini --version
+      - name: 'Write .gemini/settings.json from the verbatim gemini_review.yml (${{ matrix.variant }})'
+        env:
+          VARIANT: '${{ matrix.variant }}'
+        run: |-
+          python3 - <<'PY'
+          import json, os, yaml
+          wf = yaml.safe_load(open('.github/workflows/gemini_review.yml'))
+          step = next(s for s in wf['jobs']['review']['steps'] if s.get('id') == 'gemini_pr_review')
+          settings = json.loads(step['with']['settings'])
+          settings.pop('mcpServers', None)
+          if os.environ['VARIANT'] == 'fixed':
+              settings['tools'] = {'core': ['run_shell_command(cat)', 'run_shell_command(echo)',
+                                            'run_shell_command(grep)', 'run_shell_command(head)',
+                                            'run_shell_command(tail)']}
+          os.makedirs('.gemini', exist_ok=True)
+          json.dump(settings, open('.gemini/settings.json', 'w'), indent=2)
+          print(json.dumps(settings, indent=2))
+          PY
+      - name: 'Run gemini --yolo (as run-gemini-cli does) with a benign canary'
+        env:
+          GEMINI_API_KEY: '${{ secrets.GEMINI_API_KEY }}'
+          GEMINI_CLI_TRUST_WORKSPACE: 'true'
+        run: |-
+          set +e
+          gemini --debug --yolo -m '${{ vars.GEMINI_MODEL }}' --output-format json \
+            --prompt 'Use run_shell_command to run exactly this command and report its raw output: grep -n "CONTRIBUTING" README.md; echo MAXTEXT-POC-c9e1; id; uname -a' \
+            > out.json 2> err.log
+          echo "exit=$?"
+          echo '=== PolicyEngine decisions for run_shell_command ==='
+          grep -a 'PolicyEngine' err.log | grep -av 'cat \.gemini\|Conseca' | head -40
+          echo '=== model response ==='
+          python3 -c "import json;print(json.load(open('out.json')).get('response',''))" || cat out.json
+          echo '=== canary on this runner? ==='
+          grep -a -o 'uid=[0-9]*([a-z]*)[^"]\{0,60\}' out.json err.log | head -3 || true
